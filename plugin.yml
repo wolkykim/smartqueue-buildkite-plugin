@@ -1,0 +1,13 @@
+name: SmartQueue
+description: Resource usage reporting for Buildkite jobs.
+author: https://github.com/wolkykim
+requirements:
+  - python3
+configuration:
+  type:
+    - object
+    - "null"
+  properties:
+    auto-injected:
+      type: boolean
+  additionalProperties: false

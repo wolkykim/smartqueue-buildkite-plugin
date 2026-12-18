@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Buildkite sources hook files, so everything lives in a function:
+# `return` ends just this hook and locals don't leak into the job shell.
+
+_smartqueue_post_command() {
+  if [ "$(uname -s 2>/dev/null)" != "Linux" ]; then
+    printf '[smartqueue] phase=post-command reason=OS_UNSUPPORTED: skipping on unsupported platform\n' >&2
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf '[smartqueue] phase=post-command reason=PYTHON_UNAVAILABLE: python3 not found in PATH\n' >&2
+    return 0
+  fi
+
+  local plugin_root
+  plugin_root="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd -P)"
+  python3 -B "$plugin_root/lib/hooks.py" post-command || true
+  return 0
+}
+
+_smartqueue_post_command
+unset -f _smartqueue_post_command

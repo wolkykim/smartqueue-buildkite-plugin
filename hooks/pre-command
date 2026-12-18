@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Buildkite sources hook files, so everything lives in a function:
+# `return` ends just this hook and locals don't leak into the job shell.
+
+_smartqueue_pre_command() {
+  if [ "$(uname -s 2>/dev/null)" != "Linux" ]; then
+    printf '[smartqueue] phase=pre-command reason=OS_UNSUPPORTED: skipping on unsupported platform\n' >&2
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf '[smartqueue] phase=pre-command reason=PYTHON_UNAVAILABLE: python3 not found in PATH\n' >&2
+    return 0
+  fi
+
+  local plugin_root existing_bin
+  plugin_root="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd -P)"
+  python3 -B "$plugin_root/lib/hooks.py" pre-command || true
+
+  # Auto-injected steps only measure; manual steps also get `smartqueue` on PATH for Step 0.
+  case "${BUILDKITE_PLUGIN_CONFIGURATION:-}" in
+    *'"auto-injected"'*true*) return 0 ;;
+  esac
+  [ "${BUILDKITE_PLUGIN_SMARTQUEUE_AUTO_INJECTED:-}" = "true" ] && return 0
+
+  existing_bin="$(command -v smartqueue 2>/dev/null || true)"
+  if [ -z "$existing_bin" ]; then
+    export PATH="${PATH:+$PATH:}$plugin_root/bin"
+  elif [ "$existing_bin" != "$plugin_root/bin/smartqueue" ]; then
+    printf '[smartqueue] phase=pre-command reason=PATH_CONFLICT: another smartqueue binary is already in PATH\n' >&2
+  fi
+  return 0
+}
+
+_smartqueue_pre_command
+unset -f _smartqueue_pre_command
