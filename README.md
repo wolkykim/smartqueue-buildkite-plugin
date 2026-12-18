@@ -1,19 +1,16 @@
 # SmartQueue Buildkite Plugin
 
-Reports CPU, peak memory, and checkout disk usage for Buildkite jobs in a single build annotation, without changing your queues, commands, or exit codes.
+Right-sizing visibility for Buildkite queues—reports per-job CPU, memory, and disk usage.
 
 ## Metrics
 
-Each finished step appends an aligned row to the build annotation:
+Each finished job appends a row to the build annotation:
 
-```text
-👷 Build               [linux-small]        CPU 53% (1.1/2c)   MEM 9% (0.3/3.9 GiB)   DISK  1% (0.4/30 GiB)
-✅ Test (retry 1)      [linux-small]        CPU 56% (1.1/2c)   MEM 9% (0.3/3.9 GiB)   DISK 92% (27.6/30 GiB, +4.2 GiB)
-```
+![SmartQueue build annotation example](docs/example.png)
 
-- **`CPU`**: Average CPU usage between `pre-command` and `post-command` hooks vs. effective CPU limit (marks `throttled` if CPU throttling occurred).
-- **`MEM`**: Peak memory (`memory.peak`) from cgroup creation to `post-command` vs. effective memory limit (marks `OOM` or `pressure` when cgroup `memory.events` counters increase).
-- **`DISK`**: Checkout volume end usage, total size, and net change during the command when non-zero.
+- **`CPU`**: Average CPU used during the command against the job's CPU limit. Flags `throttled` if the job hit CPU throttling.
+- **`MEM`**: Peak memory (`memory.peak`) up to `post-command` against the memory limit. Flags `OOM` or `pressure` when cgroup `memory.events` counters increase.
+- **`DISK`**: Checkout filesystem usage and total size at job end, plus the net change during the command when non-zero.
 
 Long step names are shortened with `...`, and retried jobs show `(retry N)` next to the step name.
 
@@ -34,6 +31,8 @@ If conversion fails, `smartqueue convert` passes the original input through unch
 
 ### Single step
 
+To measure a single step, add the plugin directly:
+
 ```yaml
 steps:
   - command: make test
@@ -49,8 +48,8 @@ steps:
 
 ## Notes
 
-- Metrics are read from the job's cgroup and checkout volume, assuming standard single-job agents. On shared multi-job hosts or external Docker daemons, values reflect the shared cgroup or exclude sibling containers.
-- `smartqueue convert` should run directly on the agent (not inside a Docker/Compose container). Non-Linux hooks exit cleanly without modifying the build.
+- Metrics come from the job's cgroup and checkout filesystem, assuming one job per agent. On shared multi-job hosts or external Docker daemons, numbers reflect the shared cgroup or miss sibling containers.
+- Run `smartqueue convert` directly on the agent, not inside a Docker or Compose container. On non-Linux agents, the hooks skip cleanly without affecting the build.
 
 ## Automatic queue sizing
 
