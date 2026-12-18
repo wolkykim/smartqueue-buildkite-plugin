@@ -34,12 +34,11 @@ def _fake_agent(directory: str, body: str) -> str:
     return path
 
 
-def _vfs(total_gib: int, used_gib: int, avail_gib: int = None) -> FakeVFS:
+def _vfs(total_gib: int, used_gib: int) -> FakeVFS:
     fr = 4096
     tot = (total_gib * hooks.GIB) // fr
     free = ((total_gib - used_gib) * hooks.GIB) // fr
-    avail = free if avail_gib is None else (avail_gib * hooks.GIB) // fr
-    return FakeVFS(fr, tot, free, avail, 1)
+    return FakeVFS(fr, tot, free, free, 1)
 
 
 def _fake_cgroup(root: str, rel_path: str = "/system.slice/buildkite-agent.service", mem_peak: object = 8 * hooks.GIB, mem_max: str = "max") -> tuple:
@@ -223,17 +222,18 @@ class SmartQueueTests(unittest.TestCase):
                 BUILDKITE_PLUGINS=json.dumps([{"wolkykim/smartqueue#stable": None}]),
             )
 
-            # Step 0 runs convert -> skipped in post-command; manual step without convert -> reported.
+            # Step 0 runs convert -> skipped and cleaned up in post-command; manual step -> reported and cleaned up.
             s0_env = dict(base_env, BUILDKITE_JOB_ID="job-step0")
             hooks.run_pre_command(env=s0_env, proc_root=proc_root)
             with redirect_stderr(io.StringIO()):
                 convert.main(["convert"], env=s0_env, stdin_stream=io.BytesIO(b'{"steps":[{"command":"a"}]}'), stdout_stream=io.BytesIO(), agent_bin=agent)
             self.assertIsNone(hooks.run_post_command(env=s0_env, proc_root=proc_root, agent_bin=agent))
-            hooks.run_pre_exit(env=s0_env)
+            self.assertIsNone(hooks.attempt_state_dir(s0_env, create=False))
 
             man_env = dict(base_env, BUILDKITE_JOB_ID="job-manual")
             hooks.run_pre_command(env=man_env, proc_root=proc_root)
             self.assertIsNotNone(hooks.run_post_command(env=man_env, proc_root=proc_root, agent_bin=agent))
+            self.assertIsNone(hooks.attempt_state_dir(man_env, create=False))
             self.assertTrue(os.path.exists(ann_log))
 
             pre_h = os.path.join(PLUGIN_ROOT, "hooks", "pre-command")
@@ -274,8 +274,8 @@ class SmartQueueTests(unittest.TestCase):
             self.assertIn(os.path.realpath(os.path.join(PLUGIN_ROOT, "bin")), p_path.stdout.decode())
             self.assertTrue(p_path.stdout.decode().endswith("|unset"))
 
-    # Check resource reporting: CPU/RAM/disk formatting (including MemTotal fallback on ephemeral VMs),
-    # reserved-block Low Disk Space warning, missing memory.peak fallback, and error-log path redaction.
+    # Check resource reporting: CPU/MEM/DISK formatting (including MemTotal fallback on ephemeral VMs),
+    # `(retry N)` next to the step name, long label `...` truncation, and error-log path redaction.
     def test_resource_reporting_and_redaction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             proc_root, cg_dir = _fake_cgroup(tmp, mem_peak=8 * hooks.GIB, mem_max="max")
@@ -290,16 +290,45 @@ class SmartQueueTests(unittest.TestCase):
             d_end = hooks.snapshot_disk(d_env, statvfs_fn=lambda _: _vfs(100, 43), stat_fn=stat_dir)
             self.assertEqual(hooks.evaluate_disk(d_start, d_end).delta_bytes, 28 * hooks.GIB)
 
+            # Retry 0 is hidden; CPU, MEM, DISK (with used/total and MiB/GiB delta) render in aligned flex HTML.
             line = hooks.evaluate_and_format_report(start, end, self._job_env(), proc_root=proc_root, start_disk=d_start, end_disk=d_end)
-            self.assertIn("Avg CPU (hooks) 2.4/8 cores (30%)", line)
-            self.assertIn("Peak RAM (cgroup start to read) 8/32 GiB (25%)", line)
-            self.assertIn("Checkout disk 43%", line)
+            self.assertIn("CPU <strong>30%</strong>", line)
+            self.assertIn("(2.4/8c)", line)
+            self.assertIn("MEM <strong>25%</strong>", line)
+            self.assertIn("(8/32 GiB)", line)
+            self.assertIn("DISK <strong>43%</strong>", line)
+            self.assertIn("(43/100 GiB, +28 GiB)", line)
+            self.assertNotIn("retry", line.lower())
 
-            # Reserved blocks leave 9 GiB unprivileged free (<=10%) -> Low Disk Space; CPU/RAM report stays intact.
-            d_low = hooks.snapshot_disk(d_env, statvfs_fn=lambda _: _vfs(100, 88, avail_gib=9), stat_fn=stat_dir)
-            line_low = hooks.evaluate_and_format_report(start, end, self._job_env(), proc_root=proc_root, start_disk=d_low, end_disk=d_low)
-            self.assertIn("Checkout disk 88% (9 GiB available) · Low Disk Space", line_low)
-            self.assertIn("Peak RAM (cgroup start to read) 8/32 GiB (25%)", line_low)
+            # Long step names shorten with `...` without splitting `:shortcode:`, retries show `(retry N)`
+            # next to the name, inline throttled/OOM/pressure flags attach to CPU/MEM, and Job failed is omitted.
+            _write(os.path.join(cg_dir, "cpu.stat"), "usage_usec 24000000\nnr_throttled 3\nthrottled_usec 50000\n")
+            _write(os.path.join(cg_dir, "memory.events"), "low 0\nhigh 1\nmax 0\noom 0\noom_kill 0\n")
+            end_press = hooks.snapshot_cgroup(proc_root=proc_root)
+            end_press["mono_ns"] = 10_000_000_000
+            d_high = hooks.snapshot_disk(d_env, statvfs_fn=lambda _: _vfs(100, 92), stat_fn=stat_dir)
+            long_label = ":docker: :pytest: Run end-to-end integration tests for checkout and billing services"
+            line_retry = hooks.evaluate_and_format_report(
+                start,
+                end_press,
+                self._job_env(BUILDKITE_LABEL=long_label, BUILDKITE_RETRY_COUNT="1", BUILDKITE_COMMAND_EXIT_STATUS="1"),
+                proc_root=proc_root,
+                start_disk=d_high,
+                end_disk=d_high,
+            )
+            self.assertIn(':docker: :pytest: Run end-to-end integration tests...</a> <span class="gray">(retry 1)</span><code', line_retry)
+            self.assertIn('(2.4/8c, <span class="bold orange">throttled</span>)', line_retry)
+            self.assertIn('(8/32 GiB, <span class="bold orange">pressure</span>)', line_retry)
+            self.assertIn("DISK <strong>92%</strong>", line_retry)
+            self.assertIn("(92/100 GiB, +0 MiB)", line_retry)
+            self.assertNotIn("Low Disk Space", line_retry)
+            self.assertNotIn("Job failed", line_retry)
+
+            _write(os.path.join(cg_dir, "memory.events"), "low 0\nhigh 1\nmax 1\noom 1\noom_kill 1\n")
+            end_oom = hooks.snapshot_cgroup(proc_root=proc_root)
+            end_oom["mono_ns"] = 10_000_000_000
+            line_oom = hooks.evaluate_and_format_report(start, end_oom, self._job_env(), proc_root=proc_root, start_disk=d_high, end_disk=d_high)
+            self.assertIn('(8/32 GiB, <span class="bold red">OOM</span>)', line_oom)
 
             # Missing memory.peak + missing checkout path -> unavailable labels, secret path redacted from logs.
             proc_old, _ = _fake_cgroup(tmp + "-old", mem_peak=None)
@@ -313,8 +342,8 @@ class SmartQueueTests(unittest.TestCase):
                     s_old, e_old, self._job_env(), proc_root=proc_old,
                     start_disk={"available": False}, end_disk=hooks.snapshot_disk({"BUILDKITE_BUILD_CHECKOUT_PATH": f"/no/{secret}"}),
                 )
-            self.assertIn("Peak RAM unavailable", line_old)
-            self.assertIn("Checkout disk unavailable", line_old)
+            self.assertIn("MEM <span class=\"gray\">unavailable</span>", line_old)
+            self.assertIn("DISK <span class=\"gray\">unavailable</span>", line_old)
             self.assertIn("FileNotFoundError", err_buf.getvalue())
             self.assertNotIn(secret, err_buf.getvalue())
 

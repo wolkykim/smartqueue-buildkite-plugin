@@ -16,7 +16,9 @@ _smartqueue_pre_command() {
   plugin_root="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd -P)"
   python3 -B "$plugin_root/lib/hooks.py" pre-command || true
 
-  # Auto-injected steps only measure; manual steps also get `smartqueue` on PATH for Step 0.
+  # Only put `smartqueue` on PATH when the user added the plugin directly (e.g. Step 0
+  # running `smartqueue convert`). Steps that were auto-injected only measure usage
+  # and never invoke the CLI, so skip touching their PATH.
   case "${BUILDKITE_PLUGIN_CONFIGURATION:-}" in
     *'"auto-injected"'*true*) return 0 ;;
   esac

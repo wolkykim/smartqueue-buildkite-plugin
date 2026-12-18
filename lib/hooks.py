@@ -1,4 +1,5 @@
 import hashlib
+import html
 import json
 import os
 import re
@@ -10,18 +11,18 @@ import tempfile
 import time
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
-MD_ESCAPE_RE = re.compile(r"([\\`*_~[\]()<>#|])")
+MIB = 1024 ** 2
 GIB = 1024 ** 3
+MAX_LABEL_LEN = 40
+_LABEL_TOKEN_RE = re.compile(r":[a-zA-Z0-9_+-]+:|.(?:[\ufe0e\ufe0f\U0001f3fb-\U0001f3ff]|\u200d.)*")
 
 
 class DiskEvaluation(NamedTuple):
     available: bool
     total_bytes: Optional[int]
     used_bytes: Optional[int]
-    avail_bytes: Optional[int]
     usage_pct: Optional[float]
     delta_bytes: Optional[int]
-    low_space: bool
 
 
 def safe_exc_summary(exc: BaseException) -> str:
@@ -345,7 +346,6 @@ def snapshot_disk(
         "fsid": int(getattr(vfs, "f_fsid", 0)),
         "total": blocks * frsize,
         "used": (blocks - bfree) * frsize,
-        "avail": bavail * frsize,
     }
 
 
@@ -354,11 +354,10 @@ def evaluate_disk(
 ) -> DiskEvaluation:
     if not end_disk or not end_disk.get("available"):
         diag("measure", reason="DISK_UNAVAILABLE", detail=(end_disk or {}).get("error", "disk snapshot missing"))
-        return DiskEvaluation(False, None, None, None, None, None, False)
+        return DiskEvaluation(False, None, None, None, None)
 
-    total, used, avail = end_disk["total"], end_disk["used"], end_disk["avail"]
+    total, used = end_disk["total"], end_disk["used"]
     usage_pct = (100.0 * used) / total
-    low_space = (avail * 10) <= total
 
     delta: Optional[int] = None
     if not start_disk or not start_disk.get("available"):
@@ -372,7 +371,7 @@ def evaluate_disk(
     else:
         delta = used - start_disk["used"]
 
-    return DiskEvaluation(True, total, used, avail, usage_pct, delta, low_space)
+    return DiskEvaluation(True, total, used, usage_pct, delta)
 
 
 def _fmt_num(val: float) -> str:
@@ -385,9 +384,34 @@ def _fmt_gib(num_bytes: int) -> str:
     return f"{gib:.2f}" if (0 < gib < 0.1) else _fmt_num(gib)
 
 
+def _fmt_delta(delta_bytes: int) -> str:
+    sign = "+" if delta_bytes >= 0 else "-"
+    abs_b = abs(delta_bytes)
+    if abs_b >= GIB:
+        return f"{sign}{_fmt_num(abs_b / GIB)} GiB"
+    mib = abs_b / MIB
+    if round(mib, 1) == 0:
+        return "+0 MiB"
+    if mib >= 10:
+        return f"{sign}{int(round(mib))} MiB"
+    return f"{sign}{_fmt_num(mib)} MiB"
+
+
+def _clean_text(raw: str, fallback: str) -> str:
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]+", " ", raw).split()) or fallback
+
+
 def _sanitize_text(raw: str, fallback: str) -> str:
-    cleaned = " ".join(re.sub(r"[\x00-\x1f\x7f]+", " ", raw).split())
-    return MD_ESCAPE_RE.sub(r"\\\1", cleaned or fallback)
+    return html.escape(_clean_text(raw, fallback), quote=True)
+
+
+def _format_label(raw: str, max_len: int = MAX_LABEL_LEN) -> str:
+    """Clean, shorten long step names with '...', and escape HTML without splitting shortcodes."""
+    text = _clean_text(raw, "Job")
+    tokens = _LABEL_TOKEN_RE.findall(text)
+    if len(tokens) > max_len:
+        text = "".join(tokens[: max_len - 3]).rstrip() + "..."
+    return html.escape(text, quote=True)
 
 
 def evaluate_and_format_report(
@@ -435,65 +459,82 @@ def evaluate_and_format_report(
         oom_killed = any(e_ev.get(k, 0) > s_ev.get(k, 0) for k in ("oom_kill", "oom_group_kill"))
         mem_pressure = any(e_ev.get(k, 0) > s_ev.get(k, 0) for k in ("oom", "max", "high"))
 
-    label = _sanitize_text(env.get("BUILDKITE_LABEL", ""), "Job")
+    label = _format_label(env.get("BUILDKITE_LABEL", ""))
     url, job_id = env.get("BUILDKITE_BUILD_URL", "").strip(), env.get("BUILDKITE_JOB_ID", "").strip()
-    segments = [f"[{label}]({url}#{job_id})" if (url.startswith(("http://", "https://")) and job_id) else label]
+    if url.startswith(("http://", "https://")) and job_id:
+        href = html.escape(f"{url}#{job_id}", quote=True)
+        title_html = f'<a href="{href}" class="bold">{label}</a>'
+    else:
+        title_html = f'<span class="bold">{label}</span>'
+
+    retry_s = env.get("BUILDKITE_RETRY_COUNT", "0").strip()
+    if retry_s.isdigit() and int(retry_s) > 0:
+        title_html = f'{title_html} <span class="gray">(retry {int(retry_s)})</span>'
+
+    queue = _sanitize_text(env.get("BUILDKITE_AGENT_META_DATA_QUEUE", ""), "default")
+    left_parts = [title_html, f'<code class="ml1">{queue}</code>']
 
     p_idx, p_cnt = env.get("BUILDKITE_PARALLEL_JOB", "").strip(), env.get("BUILDKITE_PARALLEL_JOB_COUNT", "").strip()
     if p_idx.isdigit() and p_cnt.isdigit() and int(p_cnt) > 0:
-        segments.append(f"Parallel {int(p_idx) + 1}/{int(p_cnt)}")
+        left_parts.append(f'<span class="ml1 gray">Parallel {int(p_idx) + 1}/{int(p_cnt)}</span>')
 
-    retry_s = env.get("BUILDKITE_RETRY_COUNT", "0").strip()
-    segments.append(f"Retry {int(retry_s) if retry_s.isdigit() else 0}")
-    segments.append(_sanitize_text(env.get("BUILDKITE_AGENT_META_DATA_QUEUE", ""), "default"))
-
+    right_parts: List[str] = []
+    cpu_flag = '<span class="bold orange">throttled</span>' if cpu_throttled else None
     if avg_cpu is not None and cap_cpu:
-        segments.append(f"Avg CPU (hooks) {_fmt_num(avg_cpu)}/{_fmt_num(cap_cpu)} cores ({int(round((avg_cpu / cap_cpu) * 100))}%)")
+        cpu_pct = int(round((avg_cpu / cap_cpu) * 100))
+        cpu_detail = f"{_fmt_num(avg_cpu)}/{_fmt_num(cap_cpu)}c" + (f", {cpu_flag}" if cpu_flag else "")
+        right_parts.append(f'<span class="mr3">CPU <strong>{cpu_pct}%</strong> <span class="gray">({cpu_detail})</span></span>')
     elif avg_cpu is not None:
-        segments.append(f"Avg CPU (hooks) {_fmt_num(avg_cpu)} cores")
+        extra = f' <span class="gray">({cpu_flag})</span>' if cpu_flag else ""
+        right_parts.append(f'<span class="mr3">CPU <strong>{_fmt_num(avg_cpu)}c</strong>{extra}</span>')
     else:
-        segments.append("Avg CPU unavailable")
+        extra = f' <span class="gray">({cpu_flag})</span>' if cpu_flag else ""
+        right_parts.append(f'<span class="mr3">CPU <span class="gray">unavailable</span>{extra}</span>')
 
+    mem_flag = (
+        '<span class="bold red">OOM</span>'
+        if oom_killed
+        else ('<span class="bold orange">pressure</span>' if mem_pressure else None)
+    )
     if peak_bytes is not None and cap_bytes:
-        segments.append(
-            f"Peak RAM (cgroup start to read) {_fmt_gib(peak_bytes)}/{_fmt_gib(cap_bytes)} GiB ({int(round((peak_bytes / cap_bytes) * 100))}%)"
-        )
+        mem_pct = int(round((peak_bytes / cap_bytes) * 100))
+        mem_detail = f"{_fmt_gib(peak_bytes)}/{_fmt_gib(cap_bytes)} GiB" + (f", {mem_flag}" if mem_flag else "")
+        right_parts.append(f'<span class="mr3">MEM <strong>{mem_pct}%</strong> <span class="gray">({mem_detail})</span></span>')
     elif peak_bytes is not None:
-        segments.append(f"Peak RAM (cgroup start to read) {_fmt_gib(peak_bytes)} GiB")
+        extra = f' <span class="gray">({mem_flag})</span>' if mem_flag else ""
+        right_parts.append(f'<span class="mr3">MEM <strong>{_fmt_gib(peak_bytes)} GiB</strong>{extra}</span>')
     else:
-        segments.append("Peak RAM unavailable")
+        extra = f' <span class="gray">({mem_flag})</span>' if mem_flag else ""
+        right_parts.append(f'<span class="mr3">MEM <span class="gray">unavailable</span>{extra}</span>')
 
     disk_eval = evaluate_disk(start_disk, end_disk)
-    if not disk_eval.available or disk_eval.usage_pct is None or disk_eval.avail_bytes is None:
-        segments.append("Checkout disk unavailable")
+    if (
+        not disk_eval.available
+        or disk_eval.usage_pct is None
+        or disk_eval.used_bytes is None
+        or disk_eval.total_bytes is None
+    ):
+        right_parts.append('<span>DISK <span class="gray">unavailable</span></span>')
     else:
         disk_pct = max(0, min(100, int(round(disk_eval.usage_pct))))
-        if disk_eval.low_space:
-            segments.extend((f"Checkout disk {disk_pct}% ({_fmt_gib(disk_eval.avail_bytes)} GiB available)", "Low Disk Space"))
-        else:
-            segments.append(f"Checkout disk {disk_pct}%")
+        disk_detail = f"{_fmt_gib(disk_eval.used_bytes)}/{_fmt_gib(disk_eval.total_bytes)} GiB"
+        if disk_eval.delta_bytes is not None:
+            disk_detail = f"{disk_detail}, {_fmt_delta(disk_eval.delta_bytes)}"
+        right_parts.append(f'<span>DISK <strong>{disk_pct}%</strong> <span class="gray">({disk_detail})</span></span>')
 
-    risks: List[str] = []
-    if env.get("BUILDKITE_COMMAND_EXIT_STATUS", "").strip() != "0":
-        risks.append("Job failed")
-    if oom_killed:
-        risks.append("OOM detected")
-    elif mem_pressure:
-        risks.append("Memory pressure")
-    if cpu_throttled:
-        risks.append("CPU throttled")
-
-    if risks:
-        segments.extend(risks)
-
-    return " · ".join(segments)
+    return (
+        '<div class="flex flex-wrap items-center justify-between py1 border-bottom">'
+        f'<div class="mr2">{"".join(left_parts)}</div>'
+        f'<div class="flex flex-wrap items-center">{"".join(right_parts)}</div>'
+        "</div>"
+    )
 
 
 def publish_annotation(line: str, env: Dict[str, str], agent_bin: str = "buildkite-agent") -> bool:
     try:
         proc = subprocess.run(
             [agent_bin, "annotate", "--context", "smartqueue", "--style", "info", "--append"],
-            input=f"\n- {line}\n".encode("utf-8"),
+            input=f"{line}\n".encode("utf-8"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=10.0,
@@ -561,37 +602,35 @@ def run_post_command(
     if not sdir:
         diag("post-command", reason="STATE_UNAVAILABLE", detail="job state directory not found")
         return None
-    if os.path.exists(os.path.join(sdir, "skip")):
-        return None
 
     try:
-        with open(os.path.join(sdir, "state.json"), "r", encoding="utf-8") as fh:
-            state = json.load(fh)
-        if not isinstance(state, dict) or "start" not in state:
-            raise ValueError("missing baseline state")
-    except (OSError, ValueError) as exc:
-        diag("post-command", reason="STATE_CORRUPT", detail="failed to load baseline state", exc=exc)
-        return None
+        if os.path.exists(os.path.join(sdir, "skip")):
+            return None
 
-    line = evaluate_and_format_report(
-        state["start"],
-        snapshot_cgroup(proc_root=proc_root),
-        cur_env,
-        proc_root=proc_root,
-        start_disk=state.get("start_disk"),
-        end_disk=snapshot_disk(cur_env, statvfs_fn=statvfs_fn, stat_fn=stat_fn),
-    )
-    publish_annotation(line, cur_env, agent_bin=agent_bin)
-    return line
+        try:
+            with open(os.path.join(sdir, "state.json"), "r", encoding="utf-8") as fh:
+                state = json.load(fh)
+            if not isinstance(state, dict) or "start" not in state:
+                raise ValueError("missing baseline state")
+        except (OSError, ValueError) as exc:
+            diag("post-command", reason="STATE_CORRUPT", detail="failed to load baseline state", exc=exc)
+            return None
 
-
-def run_pre_exit(env: Optional[Dict[str, str]] = None) -> None:
-    try:
-        sdir = attempt_state_dir(dict(os.environ) if env is None else env, create=False)
-        if sdir:
+        line = evaluate_and_format_report(
+            state["start"],
+            snapshot_cgroup(proc_root=proc_root),
+            cur_env,
+            proc_root=proc_root,
+            start_disk=state.get("start_disk"),
+            end_disk=snapshot_disk(cur_env, statvfs_fn=statvfs_fn, stat_fn=stat_fn),
+        )
+        publish_annotation(line, cur_env, agent_bin=agent_bin)
+        return line
+    finally:
+        try:
             shutil.rmtree(sdir)
-    except OSError as exc:
-        diag("pre-exit", reason="CLEANUP_FAILED", detail="failed to remove temporary state directory", exc=exc)
+        except OSError as exc:
+            diag("post-command", reason="CLEANUP_FAILED", detail="failed to remove temporary state directory", exc=exc)
 
 
 def main(argv: List[str]) -> int:
@@ -601,8 +640,6 @@ def main(argv: List[str]) -> int:
             run_pre_command()
         elif phase == "post-command":
             run_post_command()
-        elif phase == "pre-exit":
-            run_pre_exit()
         else:
             diag("measure", reason="OPTION_UNSUPPORTED", detail="unknown hook phase argument")
     except BaseException as exc:

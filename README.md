@@ -2,11 +2,20 @@
 
 Reports CPU, peak memory, and checkout disk usage for Buildkite jobs in a single build annotation, without changing your queues, commands, or exit codes.
 
-## Requirements
+## Metrics
 
-- Linux (`5.19+` for peak RAM)
-- `python3`
-- Buildkite Agent `v3.64.0+`
+Each finished step appends an aligned row to the build annotation:
+
+```text
+👷 Build               [linux-small]        CPU 53% (1.1/2c)   MEM 9% (0.3/3.9 GiB)   DISK  1% (0.4/30 GiB, +18 MiB)
+✅ Test (retry 1)      [linux-small]        CPU 56% (1.1/2c)   MEM 9% (0.3/3.9 GiB)   DISK 92% (27.6/30 GiB, +4.2 GiB)
+```
+
+- **`CPU`**: Average CPU usage between `pre-command` and `post-command` hooks vs. effective CPU limit (marks `throttled` if CPU throttling occurred).
+- **`MEM`**: Peak memory (`memory.peak`) from cgroup creation to `post-command` vs. effective memory limit (marks `OOM` or `pressure` when cgroup `memory.events` counters increase).
+- **`DISK`**: Checkout volume end usage, total size, and net change during the command.
+
+Long step names are shortened with `...`, and retried jobs show `(retry N)` next to the step name.
 
 ## Usage
 
@@ -32,19 +41,17 @@ steps:
       - wolkykim/smartqueue#stable: ~
 ```
 
-## Example Output
+## Requirements
 
-```markdown
-- [Unit Test](https://buildkite.com/example/project/builds/42#00000000-0000-4000-8000-000000000001) · Parallel 2/4 · Retry 0 · linux-large · Avg CPU (hooks) 2.4/8 cores (30%) · Peak RAM (cgroup start to read) 8/32 GiB (25%) · Checkout disk 43%
-- [Unit Test](https://buildkite.com/example/project/builds/42#00000000-0000-4000-8000-000000000002) · Parallel 3/4 · Retry 1 · linux-large · Avg CPU (hooks) 2.4/8 cores (30%) · Peak RAM unavailable · Checkout disk 94% (4 GiB available) · Low Disk Space
-```
+- Linux (`5.19+` for peak memory)
+- `python3`
+- Buildkite Agent `v3.64.0+`
 
 ## Notes
 
 - Metrics are read from the job's cgroup and checkout volume, assuming standard single-job agents. On shared multi-job hosts or external Docker daemons, values reflect the shared cgroup or exclude sibling containers.
-- `Low Disk Space` appears when the checkout volume has 10% or less free space left.
 - `smartqueue convert` should run directly on the agent (not inside a Docker/Compose container). Non-Linux hooks exit cleanly without modifying the build.
 
-## Enterprise
+## Automatic queue sizing
 
-This plugin reports resource usage only. For the private enterprise version with automatic queue sizing and routing, contact [@wolkykim](https://github.com/wolkykim).
+This plugin only reports resource usage. A version with automatic queue sizing is currently kept private since queue and workload patterns vary widely across teams. If you're interested, reach out to [@wolkykim](https://github.com/wolkykim).
