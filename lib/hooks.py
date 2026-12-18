@@ -481,7 +481,7 @@ def evaluate_and_format_report(
         title_html = f'{title_html} <span class="gray">(retry {int(retry_s)})</span>'
 
     queue = _sanitize_text(env.get("BUILDKITE_AGENT_META_DATA_QUEUE", ""), "default")
-    left_parts = [title_html, f'<span class="ml1 px1 rounded bg-muted gray h6">{queue}</span>']
+    left_parts = [title_html, f'<span class="ml1 px1 rounded border border-silver gray h6">{queue}</span>']
 
     p_idx, p_cnt = env.get("BUILDKITE_PARALLEL_JOB", "").strip(), env.get("BUILDKITE_PARALLEL_JOB_COUNT", "").strip()
     if p_idx.isdigit() and p_cnt.isdigit() and int(p_cnt) > 0:

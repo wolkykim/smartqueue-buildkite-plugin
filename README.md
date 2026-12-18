@@ -55,3 +55,7 @@ steps:
 ## Automatic queue sizing
 
 This plugin only reports resource usage. A version with automatic queue sizing is currently kept private since queue and workload patterns vary widely across teams. If you're interested, reach out to [@wolkykim](https://github.com/wolkykim).
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

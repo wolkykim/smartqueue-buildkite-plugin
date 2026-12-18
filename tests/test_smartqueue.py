@@ -318,7 +318,7 @@ class SmartQueueTests(unittest.TestCase):
                 start_disk=d_high,
                 end_disk=d_high,
             )
-            self.assertIn(':docker: :pytest: Run end-to-end integration tests...</a> <span class="gray">(retry 1)</span><span class="ml1 px1 rounded bg-muted gray h6">linux-large</span>', line_retry)
+            self.assertIn(':docker: :pytest: Run end-to-end integration tests...</a> <span class="gray">(retry 1)</span><span class="ml1 px1 rounded border border-silver gray h6">linux-large</span>', line_retry)
             self.assertIn('(2.4/8c, <span class="bold orange">throttled</span>)', line_retry)
             self.assertIn('(8/32 GiB, <span class="bold orange">pressure</span>)', line_retry)
             self.assertIn('<span class="h6 gray">DISK</span> <strong class="red">92%</strong> <span class="gray">(92/100 GiB)</span>', line_retry)
