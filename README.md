@@ -7,13 +7,13 @@ Reports CPU, peak memory, and checkout disk usage for Buildkite jobs in a single
 Each finished step appends an aligned row to the build annotation:
 
 ```text
-👷 Build               [linux-small]        CPU 53% (1.1/2c)   MEM 9% (0.3/3.9 GiB)   DISK  1% (0.4/30 GiB, +18 MiB)
+👷 Build               [linux-small]        CPU 53% (1.1/2c)   MEM 9% (0.3/3.9 GiB)   DISK  1% (0.4/30 GiB)
 ✅ Test (retry 1)      [linux-small]        CPU 56% (1.1/2c)   MEM 9% (0.3/3.9 GiB)   DISK 92% (27.6/30 GiB, +4.2 GiB)
 ```
 
 - **`CPU`**: Average CPU usage between `pre-command` and `post-command` hooks vs. effective CPU limit (marks `throttled` if CPU throttling occurred).
 - **`MEM`**: Peak memory (`memory.peak`) from cgroup creation to `post-command` vs. effective memory limit (marks `OOM` or `pressure` when cgroup `memory.events` counters increase).
-- **`DISK`**: Checkout volume end usage, total size, and net change during the command.
+- **`DISK`**: Checkout volume end usage, total size, and net change during the command when non-zero.
 
 Long step names are shortened with `...`, and retried jobs show `(retry N)` next to the step name.
 

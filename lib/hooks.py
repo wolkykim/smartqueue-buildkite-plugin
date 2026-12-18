@@ -384,17 +384,26 @@ def _fmt_gib(num_bytes: int) -> str:
     return f"{gib:.2f}" if (0 < gib < 0.1) else _fmt_num(gib)
 
 
-def _fmt_delta(delta_bytes: int) -> str:
-    sign = "+" if delta_bytes >= 0 else "-"
+def _fmt_delta(delta_bytes: int) -> Optional[str]:
     abs_b = abs(delta_bytes)
     if abs_b >= GIB:
+        sign = "+" if delta_bytes >= 0 else "-"
         return f"{sign}{_fmt_num(abs_b / GIB)} GiB"
     mib = abs_b / MIB
     if round(mib, 1) == 0:
-        return "+0 MiB"
+        return None
+    sign = "+" if delta_bytes >= 0 else "-"
     if mib >= 10:
         return f"{sign}{int(round(mib))} MiB"
     return f"{sign}{_fmt_num(mib)} MiB"
+
+
+def _pct_html(pct: int) -> str:
+    if pct >= 90:
+        return f'<strong class="red">{pct}%</strong>'
+    if pct >= 80:
+        return f'<strong class="orange">{pct}%</strong>'
+    return f"<strong>{pct}%</strong>"
 
 
 def _clean_text(raw: str, fallback: str) -> str:
@@ -472,24 +481,24 @@ def evaluate_and_format_report(
         title_html = f'{title_html} <span class="gray">(retry {int(retry_s)})</span>'
 
     queue = _sanitize_text(env.get("BUILDKITE_AGENT_META_DATA_QUEUE", ""), "default")
-    left_parts = [title_html, f'<code class="ml1">{queue}</code>']
+    left_parts = [title_html, f'<span class="ml1 px1 rounded bg-silver h6">{queue}</span>']
 
     p_idx, p_cnt = env.get("BUILDKITE_PARALLEL_JOB", "").strip(), env.get("BUILDKITE_PARALLEL_JOB_COUNT", "").strip()
     if p_idx.isdigit() and p_cnt.isdigit() and int(p_cnt) > 0:
-        left_parts.append(f'<span class="ml1 gray">Parallel {int(p_idx) + 1}/{int(p_cnt)}</span>')
+        left_parts.append(f'<span class="ml1 gray h6">Parallel {int(p_idx) + 1}/{int(p_cnt)}</span>')
 
     right_parts: List[str] = []
     cpu_flag = '<span class="bold orange">throttled</span>' if cpu_throttled else None
     if avg_cpu is not None and cap_cpu:
         cpu_pct = int(round((avg_cpu / cap_cpu) * 100))
         cpu_detail = f"{_fmt_num(avg_cpu)}/{_fmt_num(cap_cpu)}c" + (f", {cpu_flag}" if cpu_flag else "")
-        right_parts.append(f'<span class="mr3">CPU <strong>{cpu_pct}%</strong> <span class="gray">({cpu_detail})</span></span>')
+        right_parts.append(f'<span class="mr3"><span class="h6 gray">CPU</span> {_pct_html(cpu_pct)} <span class="gray">({cpu_detail})</span></span>')
     elif avg_cpu is not None:
         extra = f' <span class="gray">({cpu_flag})</span>' if cpu_flag else ""
-        right_parts.append(f'<span class="mr3">CPU <strong>{_fmt_num(avg_cpu)}c</strong>{extra}</span>')
+        right_parts.append(f'<span class="mr3"><span class="h6 gray">CPU</span> <strong>{_fmt_num(avg_cpu)}c</strong>{extra}</span>')
     else:
         extra = f' <span class="gray">({cpu_flag})</span>' if cpu_flag else ""
-        right_parts.append(f'<span class="mr3">CPU <span class="gray">unavailable</span>{extra}</span>')
+        right_parts.append(f'<span class="mr3"><span class="h6 gray">CPU</span> <span class="gray">unavailable</span>{extra}</span>')
 
     mem_flag = (
         '<span class="bold red">OOM</span>'
@@ -499,13 +508,13 @@ def evaluate_and_format_report(
     if peak_bytes is not None and cap_bytes:
         mem_pct = int(round((peak_bytes / cap_bytes) * 100))
         mem_detail = f"{_fmt_gib(peak_bytes)}/{_fmt_gib(cap_bytes)} GiB" + (f", {mem_flag}" if mem_flag else "")
-        right_parts.append(f'<span class="mr3">MEM <strong>{mem_pct}%</strong> <span class="gray">({mem_detail})</span></span>')
+        right_parts.append(f'<span class="mr3"><span class="h6 gray">MEM</span> {_pct_html(mem_pct)} <span class="gray">({mem_detail})</span></span>')
     elif peak_bytes is not None:
         extra = f' <span class="gray">({mem_flag})</span>' if mem_flag else ""
-        right_parts.append(f'<span class="mr3">MEM <strong>{_fmt_gib(peak_bytes)} GiB</strong>{extra}</span>')
+        right_parts.append(f'<span class="mr3"><span class="h6 gray">MEM</span> <strong>{_fmt_gib(peak_bytes)} GiB</strong>{extra}</span>')
     else:
         extra = f' <span class="gray">({mem_flag})</span>' if mem_flag else ""
-        right_parts.append(f'<span class="mr3">MEM <span class="gray">unavailable</span>{extra}</span>')
+        right_parts.append(f'<span class="mr3"><span class="h6 gray">MEM</span> <span class="gray">unavailable</span>{extra}</span>')
 
     disk_eval = evaluate_disk(start_disk, end_disk)
     if (
@@ -514,16 +523,17 @@ def evaluate_and_format_report(
         or disk_eval.used_bytes is None
         or disk_eval.total_bytes is None
     ):
-        right_parts.append('<span>DISK <span class="gray">unavailable</span></span>')
+        right_parts.append('<span><span class="h6 gray">DISK</span> <span class="gray">unavailable</span></span>')
     else:
         disk_pct = max(0, min(100, int(round(disk_eval.usage_pct))))
         disk_detail = f"{_fmt_gib(disk_eval.used_bytes)}/{_fmt_gib(disk_eval.total_bytes)} GiB"
-        if disk_eval.delta_bytes is not None:
-            disk_detail = f"{disk_detail}, {_fmt_delta(disk_eval.delta_bytes)}"
-        right_parts.append(f'<span>DISK <strong>{disk_pct}%</strong> <span class="gray">({disk_detail})</span></span>')
+        delta_text = _fmt_delta(disk_eval.delta_bytes) if disk_eval.delta_bytes is not None else None
+        if delta_text:
+            disk_detail = f"{disk_detail}, {delta_text}"
+        right_parts.append(f'<span><span class="h6 gray">DISK</span> {_pct_html(disk_pct)} <span class="gray">({disk_detail})</span></span>')
 
     return (
-        '<div class="flex flex-wrap items-center justify-between py1 border-bottom">'
+        '<div class="flex flex-wrap items-center justify-between py1 h5">'
         f'<div class="mr2">{"".join(left_parts)}</div>'
         f'<div class="flex flex-wrap items-center">{"".join(right_parts)}</div>'
         "</div>"

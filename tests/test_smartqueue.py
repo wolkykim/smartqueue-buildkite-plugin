@@ -290,18 +290,20 @@ class SmartQueueTests(unittest.TestCase):
             d_end = hooks.snapshot_disk(d_env, statvfs_fn=lambda _: _vfs(100, 43), stat_fn=stat_dir)
             self.assertEqual(hooks.evaluate_disk(d_start, d_end).delta_bytes, 28 * hooks.GIB)
 
-            # Retry 0 is hidden; CPU, MEM, DISK (with used/total and MiB/GiB delta) render in aligned flex HTML.
+            # Retry 0 is hidden; CPU, MEM, DISK render cleanly without borders and show non-zero disk delta.
             line = hooks.evaluate_and_format_report(start, end, self._job_env(), proc_root=proc_root, start_disk=d_start, end_disk=d_end)
-            self.assertIn("CPU <strong>30%</strong>", line)
+            self.assertNotIn("border-bottom", line)
+            self.assertIn('<span class="h6 gray">CPU</span> <strong>30%</strong>', line)
             self.assertIn("(2.4/8c)", line)
-            self.assertIn("MEM <strong>25%</strong>", line)
+            self.assertIn('<span class="h6 gray">MEM</span> <strong>25%</strong>', line)
             self.assertIn("(8/32 GiB)", line)
-            self.assertIn("DISK <strong>43%</strong>", line)
+            self.assertIn('<span class="h6 gray">DISK</span> <strong>43%</strong>', line)
             self.assertIn("(43/100 GiB, +28 GiB)", line)
             self.assertNotIn("retry", line.lower())
 
             # Long step names shorten with `...` without splitting `:shortcode:`, retries show `(retry N)`
-            # next to the name, inline throttled/OOM/pressure flags attach to CPU/MEM, and Job failed is omitted.
+            # next to the name, inline throttled/OOM/pressure flags attach to CPU/MEM, high % highlights,
+            # zero disk delta is omitted, and Job failed is not shown.
             _write(os.path.join(cg_dir, "cpu.stat"), "usage_usec 24000000\nnr_throttled 3\nthrottled_usec 50000\n")
             _write(os.path.join(cg_dir, "memory.events"), "low 0\nhigh 1\nmax 0\noom 0\noom_kill 0\n")
             end_press = hooks.snapshot_cgroup(proc_root=proc_root)
@@ -316,11 +318,10 @@ class SmartQueueTests(unittest.TestCase):
                 start_disk=d_high,
                 end_disk=d_high,
             )
-            self.assertIn(':docker: :pytest: Run end-to-end integration tests...</a> <span class="gray">(retry 1)</span><code', line_retry)
+            self.assertIn(':docker: :pytest: Run end-to-end integration tests...</a> <span class="gray">(retry 1)</span><span class="ml1 px1 rounded bg-silver h6">linux-large</span>', line_retry)
             self.assertIn('(2.4/8c, <span class="bold orange">throttled</span>)', line_retry)
             self.assertIn('(8/32 GiB, <span class="bold orange">pressure</span>)', line_retry)
-            self.assertIn("DISK <strong>92%</strong>", line_retry)
-            self.assertIn("(92/100 GiB, +0 MiB)", line_retry)
+            self.assertIn('<span class="h6 gray">DISK</span> <strong class="red">92%</strong> <span class="gray">(92/100 GiB)</span>', line_retry)
             self.assertNotIn("Low Disk Space", line_retry)
             self.assertNotIn("Job failed", line_retry)
 
@@ -342,8 +343,8 @@ class SmartQueueTests(unittest.TestCase):
                     s_old, e_old, self._job_env(), proc_root=proc_old,
                     start_disk={"available": False}, end_disk=hooks.snapshot_disk({"BUILDKITE_BUILD_CHECKOUT_PATH": f"/no/{secret}"}),
                 )
-            self.assertIn("MEM <span class=\"gray\">unavailable</span>", line_old)
-            self.assertIn("DISK <span class=\"gray\">unavailable</span>", line_old)
+            self.assertIn('<span class="h6 gray">MEM</span> <span class="gray">unavailable</span>', line_old)
+            self.assertIn('<span class="h6 gray">DISK</span> <span class="gray">unavailable</span>', line_old)
             self.assertIn("FileNotFoundError", err_buf.getvalue())
             self.assertNotIn(secret, err_buf.getvalue())
 
