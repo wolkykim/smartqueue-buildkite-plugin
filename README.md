@@ -1,5 +1,8 @@
 # SmartQueue Buildkite Plugin
 
+[![CI](https://github.com/wolkykim/smartqueue-buildkite-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/wolkykim/smartqueue-buildkite-plugin/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Right-sizing visibility for Buildkite queues—reports per-job CPU, memory, and disk usage.
 
 ## Metrics
