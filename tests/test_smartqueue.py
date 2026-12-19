@@ -52,8 +52,8 @@ def _fake_cgroup(root: str, rel_path: str = "/system.slice/buildkite-agent.servi
     _write(os.path.join(proc_root, "meminfo"), "MemTotal: 33554432 kB\n")
 
     _write(os.path.join(cg_dir, "cpu.stat"), "usage_usec 0\nnr_throttled 0\nthrottled_usec 0\n")
-    _write(os.path.join(cg_dir, "cpu.max"), "800000 100000\n")
-    _write(os.path.join(cg_dir, "cpuset.cpus.effective"), "0-7\n")
+    _write(os.path.join(cg_dir, "cpu.max"), "100000 100000\n")
+    _write(os.path.join(cg_dir, "cpuset.cpus.effective"), "0\n")
     if mem_peak is not None:
         _write(os.path.join(cg_dir, "memory.peak"), f"{mem_peak}\n")
     _write(os.path.join(cg_dir, "memory.max"), mem_max + "\n")
@@ -280,7 +280,7 @@ class SmartQueueTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proc_root, cg_dir = _fake_cgroup(tmp, mem_peak=8 * hooks.GIB, mem_max="max")
             start = hooks.snapshot_cgroup(proc_root=proc_root)
-            _write(os.path.join(cg_dir, "cpu.stat"), "usage_usec 24000000\nnr_throttled 0\nthrottled_usec 0\n")
+            _write(os.path.join(cg_dir, "cpu.stat"), "usage_usec 3000000\nnr_throttled 0\nthrottled_usec 0\n")
             end = hooks.snapshot_cgroup(proc_root=proc_root)
             start["mono_ns"], end["mono_ns"] = 0, 10_000_000_000
 
@@ -294,7 +294,7 @@ class SmartQueueTests(unittest.TestCase):
             line = hooks.evaluate_and_format_report(start, end, self._job_env(), proc_root=proc_root, start_disk=d_start, end_disk=d_end)
             self.assertNotIn("border-bottom", line)
             self.assertIn('<span class="h6 gray">CPU</span> <strong>30%</strong>', line)
-            self.assertIn("(2.4/8c)", line)
+            self.assertIn("(0.3/1c)", line)
             self.assertIn('<span class="h6 gray">MEM</span> <strong>25%</strong>', line)
             self.assertIn("(8/32 GiB)", line)
             self.assertIn('<span class="h6 gray">DISK</span> <strong>43%</strong>', line)
@@ -304,7 +304,7 @@ class SmartQueueTests(unittest.TestCase):
             # Long step names shorten with `...` without splitting `:shortcode:`, retries show `(retry N)`
             # next to the name, inline throttled/OOM/pressure flags attach to CPU/MEM, high % highlights,
             # zero disk delta is omitted, and Job failed is not shown.
-            _write(os.path.join(cg_dir, "cpu.stat"), "usage_usec 24000000\nnr_throttled 3\nthrottled_usec 50000\n")
+            _write(os.path.join(cg_dir, "cpu.stat"), "usage_usec 3000000\nnr_throttled 3\nthrottled_usec 50000\n")
             _write(os.path.join(cg_dir, "memory.events"), "low 0\nhigh 1\nmax 0\noom 0\noom_kill 0\n")
             end_press = hooks.snapshot_cgroup(proc_root=proc_root)
             end_press["mono_ns"] = 10_000_000_000
@@ -319,7 +319,7 @@ class SmartQueueTests(unittest.TestCase):
                 end_disk=d_high,
             )
             self.assertIn(':docker: :pytest: Run end-to-end integration tests...</a> <span class="gray">(retry 1)</span><span class="ml1 px1 rounded bg-silver h6">linux-large</span>', line_retry)
-            self.assertIn('(2.4/8c, <span class="bold orange">throttled</span>)', line_retry)
+            self.assertIn('(0.3/1c, <span class="bold orange">throttled</span>)', line_retry)
             self.assertIn('(8/32 GiB, <span class="bold orange">pressure</span>)', line_retry)
             self.assertIn('<span class="h6 gray">DISK</span> <strong class="red">92%</strong> <span class="gray">(92/100 GiB)</span>', line_retry)
             self.assertNotIn("Low Disk Space", line_retry)
